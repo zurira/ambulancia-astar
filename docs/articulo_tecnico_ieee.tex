@@ -1,0 +1,319 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{url}
+\usepackage{cite}
+
+\hyphenation{am-bu-lan-cia land-marks pre-pro-ce-so}
+
+\begin{document}
+
+\title{Ruteo Óptimo de Ambulancias en Dos Etapas Mediante A* con \textit{Landmarks} y Desigualdad Triangular (A*-LR)}
+
+\author{\IEEEauthorblockN{[COMPLETAR: Nombre(s) del/de los autor(es)]}
+\IEEEauthorblockA{[COMPLETAR: Departamento / Facultad, Institución, Ciudad, País, correo electrónico]}}
+
+\maketitle
+
+\begin{abstract}
+El despacho de ambulancias en redes urbanas requiere calcular rutas óptimas en tiempo real considerando una misión secuencial de dos etapas (base hacia paciente y paciente hacia el hospital más cercano), velocidades diferenciadas, congestión vehicular y cierres viales. Los algoritmos no informados como BFS producen rutas subóptimas, mientras que UCS explora un volumen elevado de estados y A* con distancia euclidiana pierde precisión frente a desvíos topológicos y múltiples hospitales. Este trabajo propone y evalúa \textbf{A*-LR}, una extensión de A* que combina la heurística ALT (\textit{landmarks} y desigualdad triangular) con una tabla multifuente de distancias base hacia hospitales ($D_0$), precalculada una sola vez sobre el mapa sin tráfico ni cierres y por tanto robusta ante perturbaciones dinámicas. El algoritmo se evaluó bajo un esqueleto determinista común frente a BFS, UCS y A* euclidiano en tres niveles sintéticos con semilla fija (20$\times$20 con 400 nodos, 50$\times$50 con 2500 nodos y 100$\times$100 con 10000 nodos; 30 consultas por nivel y cinco repeticiones cronometradas). UCS, A* euclidiano y A*-LR obtuvieron exactamente el mismo costo óptimo en el 100\,\% de las consultas factibles (27/30 en fácil, 28/30 en medio y 28/30 en difícil), mientras que BFS incurrió en brechas medias de costo de 16.85 $\pm$ 7.76\,\%, 23.25 $\pm$ 9.37\,\% y 25.92 $\pm$ 7.17\,\%. Con cuatro \textit{landmarks} por sectores (\texttt{sectores\_4}), A*-LR redujo los nodos expandidos respecto a UCS en 82.1 $\pm$ 28.1\,\%, 65.4 $\pm$ 22.2\,\% y 37.5 $\pm$ 20.6\,\% sin ninguna excepción de dominancia frente a A* euclidiano. En tiempo de ejecución, A*-LR fue el algoritmo más rápido en fácil (0.80 $\pm$ 0.79~ms) y medio (11.78 $\pm$ 9.37~ms), amortizando su preproceso en 3.6 y 9.6 consultas respecto a UCS; sin embargo, en el nivel difícil (69.80 $\pm$ 32.54~ms) superó a A* euclidiano (86.04 $\pm$ 37.07~ms, $Q = 15.0$) pero no venció a UCS (59.57 $\pm$ 18.00~ms), donde la variante \texttt{solo\_D0} ($k = 0$) logró el mejor tiempo (49.22 $\pm$ 21.21~ms).
+\end{abstract}
+
+\begin{IEEEkeywords}
+A*, algoritmo ALT, despacho de ambulancias, desigualdad triangular, heurística admisible, \textit{landmarks}, ruteo en dos etapas.
+\end{IEEEkeywords}
+
+\section{Introducción y Planteamiento del Problema}
+
+En la gestión de emergencias médicas prehospitalarias, la reducción del tiempo de respuesta entre el despacho de una unidad, la atención al paciente y su traslado hospitalario incide directamente en la supervivencia clínica. En un entorno urbano real, este trayecto no constituye una búsqueda punto a punto convencional: la red vial es un grafo dirigido con calles de sentido único, jerarquía de velocidades entre avenidas y vías secundarias, congestión variable y cierres imprevistos por accidentes u obras. Asimismo, la misión posee una estructura obligatoria de dos etapas secuenciales: la ambulancia parte de una base $v_0$, debe recoger al paciente en un nodo $u$ y posteriormente trasladarlo a cualquier hospital perteneciente a un conjunto $\mathcal{H}$.
+
+Los métodos clásicos de búsqueda presentan limitaciones claras en este dominio. La búsqueda en anchura (BFS) minimiza el número de aristas y omite tanto las velocidades diferenciadas como los multiplicadores de tráfico, generando rutas temporalmente subóptimas. La búsqueda de costo uniforme (UCS, equivalente al algoritmo de Dijkstra~\cite{dijkstra1959}) garantiza el camino de mínimo tiempo de viaje, pero al carecer de función heurística expande frentes circulares en todas direcciones. Por su parte, A* guiado por distancia euclidiana~\cite{hart1968} asume desplazamiento rectilíneo a velocidad máxima global $V_{\max}$, lo que subestima severamente la distancia real cuando existen vías en sentido contrario, aristas eliminadas, tráfico congestionado o múltiples hospitales distribuidos en la ciudad.
+
+Formalmente, la red urbana base se modela como un grafo dirigido fuertemente conexo $G = (V, A)$, donde cada nodo $n \in V$ posee coordenadas métricas $(x_n, y_n)$ y cada arista dirigida $a = (n, n') \in A$ tiene longitud $L(a) \ge \|n - n'\|_2$, velocidad libre $v(a) \in \{V_{\text{calle}}, V_{\max}\}$ y tiempo base sin congestión $t_0(a) = L(a)/v(a)$. Un escenario dinámico añade un vector de multiplicadores de tráfico $m(a) \ge 1$ y un conjunto de aristas cerradas $C \subseteq A$, de modo que el costo real de atravesar una arista abierta $a \notin C$ es:
+\begin{equation}
+c(a) = m(a)\,t_0(a), \qquad \forall a \in A \setminus C.
+\end{equation}
+
+Para capturar la restricción de visita obligatoria al paciente antes de concluir en un hospital, se define el espacio de estados ampliado $S = V \times \{0, 1\}$, donde la bandera binaria $p \in \{0, 1\}$ indica si el paciente $u$ ya fue recogido. Dado un origen $v_0 \in V$ y un paciente $u \in V$, el estado inicial es $s_0 = (v_0, \mathbb{I}[v_0 = u])$. Al transitar por una arista abierta $a = (n, n') \in A \setminus C$, la etapa se actualiza como $p' = 1$ si $n' = u$ y $p' = p$ en caso contrario. El conjunto meta queda definido por $G_{\text{meta}} = \{(H, 1) : H \in \mathcal{H}\}$, excluyendo explícitamente los estados $(H, 0)$. El problema consiste en hallar una trayectoria $\pi = (s_0, s_1, \dots, s_d)$ con $s_d \in G_{\text{meta}}$ que minimice el tiempo total $\sum_{a \in \pi} c(a)$, o bien certificar que el paciente resulta inalcanzable.
+
+La aportación de este trabajo se concreta en cuatro contribuciones verificables: 1) la adaptación de la heurística ALT basada en \textit{landmarks} y desigualdad triangular~\cite{goldberg2005} al problema de dos etapas mediante \textbf{A*-LR}, integrando una cota precalculada multifuente hacia hospitales ($D_0$); 2) la garantía formal y empírica de admisibilidad, consistencia, dominancia frente a A* euclidiano e invarianza del preproceso frente a cambios de tráfico y cierres viales; 3) la comparación de tres estrategias de selección de \textit{landmarks} (\texttt{aleatoria}, \texttt{lejano} y \texttt{sectores}) junto con \texttt{solo\_D0} y su análisis de amortización $Q$; y 4) el desarrollo de una arquitectura modular en Python que desacopla el núcleo algorítmico de una interfaz interactiva Pygame para reproducir la exploración y cerrar calles en vivo sin recalcular el preproceso.
+
+\section{Objetivos}
+
+\textit{Objetivo general:} Diseñar, implementar y evaluar empíricamente el algoritmo informado A*-LR para el ruteo óptimo de ambulancias en dos etapas sobre grafos dirigidos con tráfico variable y cierres viales, contrastando su calidad de solución, poda de estados, tiempo de cómputo y amortización frente a BFS, UCS y A* euclidiano.
+
+\textit{Objetivos específicos:}
+\begin{enumerate}
+\item Formular la heurística compuesta $h_{\text{LR}}$ combinando cotas ALT sobre grafos directo e invertido con la distancia base multifuente $D_0$, asegurando admisibilidad, consistencia y robustez ante alteraciones dinámicas de tráfico y cierres.
+\item Implementar BFS, UCS, A* euclidiano y A*-LR bajo una interfaz unificada y determinista, validando igualdad de costo óptimo (tolerancia $10^{-6}$~s) y detección exacta de instancias sin solución.
+\item Cuantificar experimentalmente el desempeño en tres niveles de dificultad (400, 2500 y 10000 nodos; 30 consultas por nivel y cinco repeticiones) mediante nodos expandidos, generados, factor de ramificación efectivo $b^*$, tiempo de búsqueda (ms), brecha de costo de BFS, estrategias de \textit{landmarks} ($k \in \{0, 2, 4, 8\}$) y consultas de amortización $Q$.
+\item Construir una interfaz gráfica desacoplada mediante un flujo de eventos para animar ambas etapas, alternar cierres viales por clic y medir tiempos de búsqueda sin sobrecarga visual.
+\end{enumerate}
+
+\section{Marco Teórico y Trabajos Relacionados}
+
+\subsection{Algoritmos comparados y propiedades formales}
+
+Los algoritmos evaluados comparten el grafo de estados $S$ de tamaño $|V_S| = 2|V|$ y $|A_S| \le 2|A|$, pero difieren en la función de evaluación $f(s) = g(s) + h(s)$ y en la disciplina de extracción:
+
+\textbf{BFS:} emplea una cola FIFO y marca visitados al generar. Minimiza el número de pasos $g_{\text{aristas}}(s)$ sin considerar pesos $c(a)$ ni heurística $h(s)$. Solo garantiza optimalidad si todas las aristas tienen costo idéntico; su complejidad temporal y espacial es $O(|V_S| + |A_S|)$.
+
+\textbf{UCS (Dijkstra):} utiliza una cola de prioridad ordenada por $f(s) = g(s)$ con $h(s) = 0$, donde $g(s)$ es el tiempo acumulado real con tráfico. Dado $c(a) > 0$, garantiza el óptimo global al extraer un estado meta. Su complejidad es $O((|V_S| + |A_S|)\log|V_S|)$ en tiempo y $O(|V_S|)$ en memoria.
+
+\textbf{A* euclidiano:} combina $g(s)$ con la cota geométrica optimista $h_E(n, p)$~\cite{hart1968}. Al cumplirse $L(a) \ge \|n - n'\|_2$, $v(a) \le V_{\max}$ y $m(a) \ge 1$, la relajación en línea recta a velocidad máxima nunca sobreestima el tiempo restante:
+\begin{align}
+h_E(n, 0) &= \frac{\|n - u\|_2 + \min_{H \in \mathcal{H}} \|u - H\|_2}{V_{\max}}, \\
+h_E(n, 1) &= \frac{\min_{H \in \mathcal{H}} \|n - H\|_2}{V_{\max}}.
+\end{align}
+Por la desigualdad triangular euclidiana, $h_E$ es admisible y consistente, garantizando optimalidad sin reapertura de nodos cerrados y manteniendo cota asintótica de peor caso idéntica a UCS con menor exploración direccional.
+
+\textbf{A*-LR (propuesta):} refuerza la cota inferior explotando distancias mínimas reales $d_0(\cdot, \cdot)$ calculadas en una fase de preproceso sobre el mapa base ($m = 1$, $C = \emptyset$). Dado un conjunto de $k$ \textit{landmarks} $L = \{\ell_1, \dots, \ell_k\} \subseteq V$, se precomputan para cada $\ell \in L$ las distancias desde $\ell$ ($d_0(\ell, n)$) en el grafo directo y hacia $\ell$ ($d_0(n, \ell)$) en el grafo invertido. Adicionalmente, un único Dijkstra multifuente invertido desde todos los hospitales $\mathcal{H}$ obtiene $D_0(n) = \min_{H \in \mathcal{H}} d_0(n, H)$. Aplicando la desigualdad triangular sobre caminos mínimos dirigidos resulta la cota ALT~\cite{goldberg2005}:
+\begin{equation}
+h_{\text{ALT}}(n, t) = \max_{\ell \in L} \max\big(d_0(\ell, t) - d_0(\ell, n),\; d_0(n, \ell) - d_0(t, \ell),\; 0\big).
+\end{equation}
+A partir de (4) y de la tabla multifuente $D_0$, la heurística propuesta $h_{\text{LR}}$ para el problema de dos etapas se define por tramos:
+\begin{align}
+h_{\text{LR}}(n, 0) &= \max\!\left(h_{\text{ALT}}(n, u),\; \frac{\|n - u\|_2}{V_{\max}}\right) + D_0(u), \\
+h_{\text{LR}}(n, 1) &= D_0(n).
+\end{align}
+
+\subsection{Justificación teórica: admisibilidad, dominancia y robustez}
+
+La validez de A*-LR descansa en tres propiedades estructurales:
+
+\textit{1) Admisibilidad y consistencia:} para todo par de nodos, $d_0(\ell, u) \le d_0(\ell, n) + d_0(n, u)$ y $d_0(n, \ell) \le d_0(n, u) + d_0(u, \ell)$, de donde $h_{\text{ALT}}(n, u) \le d_0(n, u)$. Como $m(a) \ge 1$ y cerrar aristas únicamente restringe trayectorias, el costo mínimo real $d_{\text{real}}$ cumple $d_0 \le d_{\text{real}}$, luego $h_{\text{LR}}(n, 1) = D_0(n) \le D_{\text{real}}(n)$ y $h_{\text{LR}}(n, 0) \le d_{\text{real}}(n, u) + D_{\text{real}}(u) = h^*(n, 0)$. Asimismo, cada término involucra diferencias de potenciales válidos sobre $t_0(a) \le c(a)$, preservando la consistencia $h_{\text{LR}}(s) \le c(a) + h_{\text{LR}}(s')$.
+
+\textit{2) Dominancia sobre A* euclidiano:} dado que $D_0(n) \ge \min_{H \in \mathcal{H}} \|n - H\|_2 / V_{\max}$ y el término $\max(h_{\text{ALT}}, \|n - u\|_2/V_{\max})$ acota inferiormente la componente euclidiana en etapa~0, se cumple $h_{\text{LR}}(s) \ge h_E(s)$ para todo estado $s \in S$. En consecuencia, bajo el mismo criterio determinista de desempate, A*-LR expande a lo sumo los mismos estados que A* euclidiano salvo posibles empates en $f$.
+
+\textit{3) Robustez del preproceso y costo computacional:} incrementar $m(a) \ge 1$ o añadir cierres $C$ no invalida $d_0$ ni $D_0$ como cotas inferiores; por tanto, no es necesario recalcular el preproceso ante incidentes viales. El costo del preproceso equivale a $2k + 1$ ejecuciones de Dijkstra en $G$ y memoria lineal $O((2k + 1)|V|)$. Durante la búsqueda, evaluar $h_{\text{LR}}$ cuesta $O(1)$ en etapa~1 (acceso directo a \texttt{D0[n]}) y $O(k)$ en etapa~0.
+
+\subsection{Trabajos relacionados}
+
+El fundamento de los algoritmos de camino mínimo parte de la formulación de Dijkstra~\cite{dijkstra1959} y su extensión heurística A* por Hart, Nilsson y Raphael~\cite{hart1968}. Para acelerar consultas sobre redes viales extensas sin perder exactitud, Goldberg y Harrelson~\cite{goldberg2005} introdujeron el esquema ALT, demostrando que pocos \textit{landmarks} seleccionados estratégicamente proporcionan cotas muy superiores a la distancia euclidiana con memoria lineal, técnica adoptada posteriormente en motores industriales de ruteo como GraphHopper.
+
+En el ámbito específico de servicios médicos de emergencia (EMS), diversos trabajos han adaptado el enrutamiento clásico a condiciones dinámicas. Nordin et al.~\cite{nordin2012} presentaron un sistema de despacho de ambulancias basado en A* para minimizar tiempos de traslado urbano; Al Mustafid et al.~\cite{almustafid2022} combinaron lógica difusa con Dijkstra para incorporar factores variables de congestión en rutas de emergencia; y Oubbati et al.~\cite{oubbati2020} propusieron un esquema dinámico asistido por redes definidas por software (SDN) para priorizar vehículos de emergencia evitando cuellos de botella. A diferencia de estos trabajos, nuestra propuesta aborda explícitamente el problema conjunto de dos etapas (recogida y traslado al hospital óptimo entre múltiples candidatos) y cuantifica tanto la dominancia heurística como el punto de equilibrio en milisegundos frente a UCS cuando la congestión debilita cotas precalculadas sin tráfico.
+
+\section{Metodología}
+
+\subsection{Estructuras de datos y codificación de estados}
+
+El núcleo del sistema se implementó en Python (biblioteca estándar exclusiva en el motor de búsqueda) sobre la estructura \texttt{Graph}, que almacena coordenadas métricas en arreglos paralelos (\texttt{xs}, \texttt{ys}), la lista inmutable de aristas \texttt{Edge} indexadas por entero y listas de adyacencia directa (\texttt{adj}) e inversa (\texttt{radj}). Cada estado $(n, p) \in V \times \{0, 1\}$ se codifica como un entero único $s = 2n + p$ mediante operaciones de bits (\texttt{n = s >> 1}, \texttt{p = s \& 1}), evitando asignaciones de tuplas en diccionarios y conjuntos.
+
+BFS utiliza una cola \texttt{collections.deque} y registra visitados al generar sucesores. Por su parte, UCS, A* euclidiano y A*-LR comparten un único esqueleto \texttt{\_heapq\_search} basado en un montículo binario (\texttt{heapq}) cuyas entradas tienen la forma \texttt{(f, h, counter, s)}. El desempate ordena primero por menor $h$ y luego por orden creciente de inserción (\texttt{counter}), garantizando conteos completamente deterministas. Se mantienen un diccionario \texttt{g} de mejores costos conocidos, un conjunto \texttt{cerrados} de enteros sin reapertura y diccionarios de padres para reconstruir la ruta y determinar el índice de transición de etapa (\texttt{stage\_split}). Las comparaciones de mejora en \texttt{g} aplican tolerancia numérica \texttt{COST\_TOL = 1e-6}.
+
+\subsection{Preproceso y selección de landmarks}
+
+La estructura \texttt{Preprocess} almacena las matrices \texttt{d\_from[i][n]}, \texttt{d\_to[i][n]}, el vector \texttt{D0[n]}, los identificadores elegidos y el tiempo de preproceso. Las tres variantes de Dijkstra (directo desde $\ell_i$, invertido sobre \texttt{radj} hacia $\ell_i$ y multifuente invertido desde todos los hospitales) comparten una sola función \texttt{dijkstra(graph, sources, reverse)} sobre costos base $t_0$, sin consultar jamás $m$ ni $C$. Se implementaron cuatro variantes seleccionables: \texttt{solo\_D0} ($k = 0$, $h_{\text{ALT}} = 0$), \texttt{aleatoria} (muestreo uniforme con semilla fija 3000), \texttt{lejano} (selección voraz que maximiza la distancia euclidiana mínima respecto a los \textit{landmarks} ya elegidos tras un nodo inicial aleatorio) y \texttt{sectores} (calcula el centro de masa del grafo, divide el plano en $k$ sectores angulares iguales y selecciona el nodo más alejado del centro en cada sector, con respaldo global si algún sector resulta vacío).
+
+\begin{algorithm}[t]
+\caption{Búsqueda en dos etapas A*-LR y heurística $h_{\text{LR}}$}
+\label{alg:astar_lr}
+\begin{algorithmic}[1]
+\Require Grafo $G=(V,A)$, escenario $(m, C, \mathcal{H})$, consulta $(v_0, u)$, \texttt{Preprocess} $P$
+\Ensure Ruta óptima $\pi$, costo real y métricas de exploración
+\State $s_0 \gets 2v_0 + \mathbb{I}[v_0 = u]$; $g[s_0] \gets 0$; $\text{cerrados} \gets \emptyset$
+\State $\text{frontera} \gets \text{min-heap}\{(h_{\text{LR}}(s_0), h_{\text{LR}}(s_0), 0, s_0)\}$; $\text{cnt} \gets 1$
+\While{$\text{frontera} \neq \emptyset$}
+  \State $(f, h, \_, s) \gets \text{pop}(\text{frontera})$
+  \If{$s \in \text{cerrados}$} \textbf{continuar} \EndIf
+  \State $(n, p) \gets (s \gg 1,\; s \mathbin{\&} 1)$
+  \If{$p = 1 \land n \in \mathcal{H}$} \Return \Call{Reconstruir}{$s$}, $g[s]$ \EndIf
+  \State $\text{cerrados} \gets \text{cerrados} \cup \{s\}$
+  \ForAll{$a = (n, n') \in \text{adj}[n]$ con $a \notin C$}
+    \State $p' \gets 1$ si $n' = u$ si no $p$; $s' \gets 2n' + p'$
+    \If{$s' \in \text{cerrados}$} \textbf{continuar} \EndIf
+    \State $ng \gets g[s] + m[a]\cdot t_0(a)$
+    \If{$s' \notin g \lor ng < g[s'] - 10^{-6}$}
+      \State $g[s'] \gets ng$; $\text{padre}[s'] \gets (s, a)$
+      \State $h' \gets P.D_0[n']$ si $p'=1$ si no $\max(h_{\text{ALT}}(n', u), \frac{\|n'-u\|_2}{V_{\max}}) + P.D_0[u]$
+      \State $\text{push}(\text{frontera}, (ng + h', h', \text{cnt}, s'))$; $\text{cnt} \gets \text{cnt} + 1$
+    \EndIf
+  \EndFor
+\EndWhile
+\State \Return \texttt{SinSolución}
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Desacoplamiento interfaz gráfica -- núcleo}
+
+La interfaz interactiva en Pygame (\texttt{gui/app.py}) respeta una separación estricta de responsabilidades: importa únicamente la firma unificada \texttt{search(algo, scenario, query, pre, record\_events)}, el generador y el preproceso, sin contener lógica de enrutamiento. Para evitar que la instrumentación visual contamine la medición de desempeño, cada ejecución en la GUI invoca primero \texttt{search(..., record\_events=False)} para registrar el tiempo real de búsqueda, y posteriormente \texttt{search(..., record\_events=True)} para obtener la secuencia cronológica de eventos \texttt{(tipo, nodo, etapa)} (\texttt{generado}, \texttt{expandido}, \texttt{descartado\_cerrado}, \texttt{descartado\_sin\_mejora} y \texttt{meta}).
+
+En renderizado, el mapa base se dibuja una sola vez en una superficie en caché (\texttt{msurf}). La reproducción por lotes acumula eventos sobre una capa transparente (\texttt{asurf}) con tonalidades diferenciadas entre etapa~0 y etapa~1, revelando la ruta final (\texttt{psurf}) únicamente al concluir la animación. El clic izquierdo sobre cualquier segmento alterna su cierre en \texttt{scenario.closed} y relanza la búsqueda conservando intacto \texttt{Preprocess}.
+
+\subsection{Generación de escenarios y protocolo de medición}
+
+Se generaron cuadrículas sintéticas con separación base de 100~m entre intersecciones y longitudes de arista $100\cdot(1 + U(0, 0.2))$~m (garantizando $L(a) \ge \|n - n'\|_2$). Una de cada cinco filas y columnas corresponde a avenidas (60~km/h = 16.6667~m/s) y el resto a calles locales (30~km/h). Para dotar al grafo de realismo topológico manteniendo fuerte conexidad, se eliminó aproximadamente el 8\,\% de pares bidireccionales y se convirtió cerca del 20\,\% en vías de sentido único, verificando alcanzabilidad directa e inversa tras cada modificación y revirtiendo cualquier corte. Se fijaron semillas deterministas por nivel (\texttt{1000 + idx} para escenarios, \texttt{2000 + idx} para 30 consultas con al menos dos casos aislados por cierres y \texttt{3000} para \textit{landmarks}).
+
+Cada consulta ejecutó una corrida de calentamiento seguida de cinco mediciones cronometradas con \texttt{time.perf\_counter\_ns()} y \texttt{record\_events=False}, reportando el promedio por consulta y la desviación estándar muestral entre las 30 consultas de cada nivel. Las métricas derivadas en \texttt{core/metrics.py} comprenden el factor de ramificación efectivo $b^*$ (resuelto por bisección con tolerancia $10^{-9}$ en $N + 1 = \sum_{i=0}^{d} b^i$), la brecha porcentual de costo de BFS frente a UCS, la reducción porcentual de nodos expandidos respecto a UCS y el número de consultas de amortización:
+\begin{equation}
+Q = \frac{T_{\text{pre}}}{t_{\text{rival}} - t_{\text{LR}}},
+\end{equation}
+calculado sobre las consultas con solución cuando $t_{\text{LR}} < t_{\text{rival}}$ (en caso contrario se reporta que no se amortiza).
+
+\section{Experimentos y Resultados}
+
+\subsection{Configuración experimental}
+
+La Tabla~\ref{tab:niveles} resume los parámetros de los tres niveles evaluados. Todas las corridas experimentales se ejecutaron sobre una plataforma con [COMPLETAR: procesador], [COMPLETAR: cantidad de RAM], [COMPLETAR: sistema operativo] y [COMPLETAR: versión de Python].
+
+\begin{table}[t]
+\centering
+\caption{Parámetros de los Niveles Experimentales (30 Consultas/Nivel)}
+\label{tab:niveles}
+\begin{tabular}{lccccc}
+\toprule
+Nivel & Cuadrícula ($|V|$) & Hosp. & Tráfico $m(a)$ & Cierres & Factibles \\
+\midrule
+Fácil   & $20\times 20$ (400)     & 2 & 1.0          & 0\,\% & 27/30 \\
+Medio   & $50\times 50$ (2500)    & 3 & $U[1.0,1.5]$ & 2\,\% & 28/30 \\
+Difícil & $100\times 100$ (10000) & 4 & $U[1.5,3.0]$ & 5\,\% & 28/30 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Comparación de algoritmos y análisis de costo vs. tiempo}
+
+La Tabla~\ref{tab:comparacion} concentra los resultados comparativos de BFS, UCS, A* euclidiano y A*-LR (\texttt{sectores\_4}). En primer lugar, la verificación sobre \texttt{raw.csv} confirmó que UCS, A* euclidiano y A*-LR (en todas sus variantes) obtuvieron exactamente el mismo costo óptimo en el 100\,\% de las consultas factibles de los tres niveles, así como la misma detección de infactibilidad en las tres consultas aisladas de fácil y dos de medio y difícil. Por el contrario, BFS incurrió en una brecha porcentual media de costo respecto al óptimo de UCS de \textbf{16.85 $\pm$ 7.76\,\%} en fácil ($n = 27$), \textbf{23.25 $\pm$ 9.37\,\%} en medio ($n = 28$) y \textbf{25.92 $\pm$ 7.17\,\%} en difícil ($n = 28$), confirmando que minimizar aristas resulta inadecuado ante vías heterogéneas y congestión.
+
+\begin{table*}[t]
+\centering
+\caption{Comparación de Algoritmos por Nivel de Dificultad (Media $\pm$ Desviación Estándar, 30 Consultas/Nivel)}
+\label{tab:comparacion}
+\begin{tabular}{lllrrrrrc}
+\toprule
+Nivel & Algoritmo & Variante & Expandidos & Generados & Tiempo (ms) & $b^*$ & Reducc. vs UCS & Soluc. \\
+\midrule
+Fácil & BFS           & ---                 & 441.43$\pm$118.63  & 464.60$\pm$114.51  & 1.22$\pm$0.42  & 1.20$\pm$0.09 & ---           & 27/30 \\
+Fácil & UCS           & ---                 & 454.43$\pm$117.74  & 535.80$\pm$130.06  & 2.60$\pm$1.04  & 1.19$\pm$0.10 & ---           & 27/30 \\
+Fácil & A* euclidiano & ---                 & 278.27$\pm$126.99  & 377.20$\pm$154.82  & 4.01$\pm$2.16  & 1.14$\pm$0.04 & 40.5$\pm$22.2\,\% & 27/30 \\
+Fácil & \textbf{A*-LR} & \texttt{sectores\_4} & \textbf{76.80$\pm$111.00} & \textbf{130.70$\pm$128.98} & \textbf{0.80$\pm$0.79} & \textbf{1.02$\pm$0.02} & \textbf{82.1$\pm$28.1\,\%} & 27/30 \\
+\midrule
+Medio & BFS           & ---                 & 2397.70$\pm$687.24 & 2463.30$\pm$671.94 & \textbf{8.63$\pm$2.67}  & 1.12$\pm$0.05 & ---           & 28/30 \\
+Medio & UCS           & ---                 & 2460.10$\pm$676.58 & 2852.20$\pm$743.94 & 17.86$\pm$5.79 & 1.11$\pm$0.05 & ---           & 28/30 \\
+Medio & A* euclidiano & ---                 & 1529.60$\pm$739.30 & 1923.83$\pm$882.21 & 20.20$\pm$10.73 & 1.09$\pm$0.03 & 40.5$\pm$19.2\,\% & 28/30 \\
+Medio & \textbf{A*-LR} & \texttt{sectores\_4} & \textbf{894.27$\pm$630.02} & \textbf{1217.27$\pm$796.71} & 11.78$\pm$9.37 & \textbf{1.07$\pm$0.02} & \textbf{65.4$\pm$22.2\,\%} & 28/30 \\
+\midrule
+Difícil & BFS           & ---                 & 10356.77$\pm$2783.47 & 10490.23$\pm$2778.91 & \textbf{31.05$\pm$9.82}  & 1.07$\pm$0.03 & ---           & 28/30 \\
+Difícil & UCS           & ---                 & 10577.03$\pm$2894.40 & 12122.87$\pm$3271.05 & 59.57$\pm$18.00 & 1.06$\pm$0.02 & ---           & 28/30 \\
+Difícil & A* euclidiano & ---                 & 8258.00$\pm$3192.07  & 9721.93$\pm$3657.13  & 86.04$\pm$37.07 & 1.06$\pm$0.02 & 23.7$\pm$15.2\,\% & 28/30 \\
+Difícil & \textbf{A*-LR} & \texttt{sectores\_4} & \textbf{6797.03$\pm$3220.55} & \textbf{8255.33$\pm$3808.35} & 69.80$\pm$32.54 & \textbf{1.05$\pm$0.02} & \textbf{37.5$\pm$20.6\,\%} & 28/30 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+En cuanto a nodos expandidos, A* euclidiano logró reducciones medias frente a UCS de 40.5 $\pm$ 22.2\,\% en fácil, 40.5 $\pm$ 19.2\,\% en medio y 23.7 $\pm$ 15.2\,\% en difícil (0 excepciones), mientras que A*-LR amplió esa poda hasta \textbf{82.1 $\pm$ 28.1\,\%} en fácil, \textbf{65.4 $\pm$ 22.2\,\%} en medio y \textbf{37.5 $\pm$ 20.6\,\%} en difícil, también con \textbf{0 excepciones}. Al inspeccionar consulta por consulta en \texttt{raw.csv}, la dominancia de A*-LR sobre A* euclidiano se cumplió sin ninguna excepción en los tres niveles y en todas las variantes: los únicos empates exactos se registraron en las consultas sin solución (398 expandidos en tres consultas de fácil, 2498 en dos de medio y 9973 en dos de difícil), donde todo algoritmo admisible agota la componente conexa alcanzable.
+
+Sin embargo, la reducción de nodos no coincide linealmente con el tiempo en milisegundos debido al costo por estado de evaluar la heurística. A* euclidiano fue sistemáticamente más lento que UCS en todos los niveles (4.01 frente a 2.60~ms; 20.20 frente a 17.86~ms; y 86.04 frente a 59.57~ms) a causa del cálculo de distancias euclidianas por sucesor. En A*-LR (\texttt{sectores\_4}), la fuerte poda de estados compensó ese sobrecosto en fácil (0.80~ms frente a 2.60~ms de UCS) y medio (11.78~ms frente a 17.86~ms), pero en el nivel difícil el ahorro de 37.5\,\% en nodos frente a UCS no bastó para absorber las consultas a cuatro \textit{landmarks} en Python: A*-LR fue más rápido que A* euclidiano (69.80 $\pm$ 32.54~ms frente a 86.04 $\pm$ 37.07~ms), mas quedó por detrás de UCS (69.80 $\pm$ 32.54~ms frente a 59.57 $\pm$ 18.00~ms).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_comparacion_escalamiento.png}
+\caption{Comportamiento comparativo de BFS, UCS, A* euclidiano y A*-LR (\texttt{sectores\_4}) en los tres tamaños de red evaluados ($20\times 20$, $50\times 50$ y $100\times 100$): (a) nodos expandidos en escala logarítmica con barras de desviación estándar y (b) tiempo medio de búsqueda por consulta en milisegundos.}
+\label{fig:escalamiento}
+\end{figure*}
+
+\subsection{Escalamiento al crecer el problema}
+
+La Fig.~\ref{fig:escalamiento}(a) muestra cómo escalan los cuatro algoritmos al pasar de 400 a 2500 y 10000 nodos. Tanto BFS (de 441.43 a 2397.70 y 10356.77 expandidos) como UCS (de 454.43 a 2460.10 y 10577.03) escalan de forma casi proporcional al número de estados alcanzables. A* euclidiano y A*-LR conservan ventaja en todos los tamaños, pero dicha brecha relativa se estrecha al crecer la red junto con el nivel de congestión (82.1\,\% $\to$ 65.4\,\% $\to$ 37.5\,\% de reducción de A*-LR frente a UCS). Esto responde a que el preproceso base $t_0$ no refleja el multiplicador $m(a) \in [1.5, 3.0]$ ni el 5\,\% de cierres del nivel difícil, reduciendo la tensión de la cota inferior. Como se observa en la Fig.~\ref{fig:escalamiento}(b), el cruce en tiempo ocurre entre $50\times 50$ y $100\times 100$: mientras en $20\times 20$ y $50\times 50$ A*-LR supera en velocidad a UCS, en $100\times 100$ la pendiente temporal de A*-LR (69.80~ms) supera a la de UCS (59.57~ms). El experimento adicional sobre $200\times 200$ (40000 nodos) contemplado en el diseño no fue ejecutado en los resultados presentes ([COMPLETAR: datos de $200\times 200$ si se ejecuta posteriormente]).
+
+\subsection{Estrategias de landmarks, umbral óptimo y amortización Q}
+
+La Tabla~\ref{tab:landmarks} y la Fig.~\ref{fig:landmarks} detallan el efecto del preproceso sobre el nivel difícil ($100\times 100$). La variante \texttt{solo\_D0} ($k = 0$, $h_{\text{ALT}} = 0$) demuestra un aporte altamente rentable: con apenas 38.05~ms de preproceso (38.0536~ms en \texttt{preprocess.csv}), reduce los nodos expandidos medios frente a A* euclidiano de 8258.00 a 7384.93 y logra el \textbf{menor tiempo medio de búsqueda de toda la tabla (49.22 $\pm$ 21.21~ms)}, superando incluso a UCS (59.57 $\pm$ 18.00~ms) al evaluar la heurística de la etapa~1 en $O(1)$.
+
+\begin{table}[t]
+\centering
+\caption{Variantes de Landmarks en el Nivel Difícil (30 Consultas)}
+\label{tab:landmarks}
+\begin{tabular}{lrrrr}
+\toprule
+Variante & $T_{\text{pre}}$ (ms) & Expandidos & Tiempo (ms) & $b^*$ \\
+\midrule
+\texttt{solo\_D0}     & 38.05  & 7384.93$\pm$3113.39 & \textbf{49.22$\pm$21.21} & 1.06$\pm$0.02 \\
+\texttt{aleatoria\_4} & 246.20 & 6950.13$\pm$3236.18 & 79.79$\pm$37.98 & 1.05$\pm$0.02 \\
+\texttt{lejano\_4}    & 302.85 & 6822.67$\pm$3225.00 & 76.35$\pm$36.48 & 1.05$\pm$0.02 \\
+\texttt{sectores\_2}  & 186.49 & 6888.07$\pm$3201.08 & 66.15$\pm$34.37 & 1.05$\pm$0.02 \\
+\texttt{sectores\_4}  & 268.60 & \textbf{6797.03$\pm$3220.55} & 69.80$\pm$32.54 & 1.05$\pm$0.02 \\
+\texttt{sectores\_8}  & 490.08 & 6797.03$\pm$3220.55 & 87.68$\pm$44.89 & 1.05$\pm$0.02 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Comparando estrategias con $k = 4$, \texttt{sectores\_4} superó tanto a \texttt{lejano\_4} como a \texttt{aleatoria\_4} en nodos expandidos (6797.03 frente a 6822.67 y 6950.13) y en tiempo de búsqueda (69.80~ms frente a 76.35~ms y 79.79~ms), con menor tiempo de preproceso que \texttt{lejano\_4} (268.60~ms en la Tabla~\ref{tab:landmarks} ---y 216.1017~ms en la corrida inicial de comparación de \texttt{preprocess.csv}--- frente a 302.85~ms). Al variar el número de \textit{landmarks} en \texttt{sectores\_k}, pasar de $k = 2$ a $k = 4$ aporta una reducción marginal de nodos (de 6888.07 a 6797.03), pero al aumentar a $k = 8$ (\texttt{sectores\_8}) los nodos expandidos permanecen exactamente idénticos en todas las consultas (6797.03 $\pm$ 3220.55) mientras $T_{\text{pre}}$ casi se duplica (490.08~ms) y la búsqueda empeora hasta 87.68 $\pm$ 44.89~ms. Por tanto, no conviene agregar más de $k = 4$ \textit{landmarks} para poda de estados, y si prima el tiempo de ejecución en escenario difícil el mejor compromiso es $k = 0$ (\texttt{solo\_D0}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_landmarks_dificil.png}
+\caption{Efecto de la estrategia y cantidad de \textit{landmarks} en el nivel difícil: (a) nodos expandidos medios por variante y (b) compromiso entre tiempo medio de búsqueda (eje izquierdo, línea punteada para UCS = 59.57~ms) y costo de preproceso $T_{\text{pre}}$ (eje derecho).}
+\label{fig:landmarks}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Factor de Amortización $Q$ para A*-LR (\texttt{sectores\_4})}
+\label{tab:amortizacion}
+\begin{tabular}{llrrrr}
+\toprule
+Nivel & Rival & $T_{\text{pre}}$ (ms) & $t_{\text{rival}}$ (ms) & $t_{\text{LR}}$ (ms) & $Q$ \\
+\midrule
+Fácil   & UCS        & 7.5713   & 2.6681  & 0.5666  & \textbf{3.6 cons.} \\
+Fácil   & A* euclid. & 7.5713   & 3.9502  & 0.5666  & \textbf{2.2 cons.} \\
+\midrule
+Medio   & UCS        & 72.3110  & 17.9632 & 10.4487 & \textbf{9.6 cons.} \\
+Medio   & A* euclid. & 72.3110  & 18.9848 & 10.4487 & \textbf{8.5 cons.} \\
+\midrule
+Difícil & UCS        & 268.6016 & 59.7940 & 67.6069 & No amort. \\
+Difícil & A* euclid. & 268.6016 & 85.5200 & 67.6069 & \textbf{15.0 cons.} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La Tabla~\ref{tab:amortizacion} presenta el análisis de amortización sobre las consultas con solución. En los niveles fácil y medio, A*-LR recupera rápidamente el costo del preproceso en apenas 3.6 y 9.6 consultas respecto a UCS (2.2 y 8.5 frente a A* euclidiano). En el nivel difícil, A*-LR se amortiza frente a A* euclidiano en 15.0 consultas, pero \textbf{no se amortiza frente a UCS} porque $t_{\text{LR}} = 67.6069\text{ ms} \ge t_{\text{UCS}} = 59.7940\text{ ms}$.
+
+\subsection{Validación en la interfaz gráfica}
+
+La Fig.~\ref{fig:gui} muestra dos capturas reales del visualizador Pygame en operación. En la Fig.~\ref{fig:gui}(a) (\texttt{astar\_lr}, nivel fácil), se observan el mapa con vías unidireccionales y aristas cerradas (cruces rojas), la ruta óptima en dos tramos diferenciados (naranja desde la base verde al paciente amarillo, azul desde el paciente al hospital) y el panel lateral con tiempos separados de búsqueda (0.466~ms) y preproceso (6.4~ms), 52 nodos expandidos y $b^* = 1.0231$. La Fig.~\ref{fig:gui}(b) ilustra el nivel medio ($50\times 50$) con multiplicadores de tráfico codificados por color (verde, ámbar y rojo) y numerosos cierres viales sobre una ruta de 64 pasos.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.47\textwidth]{fig_gui_astar_lr.png}\hfill
+\includegraphics[width=0.47\textwidth]{fig_gui_ucs_medio.png}
+\caption{Capturas de la interfaz gráfica interactiva desacoplada del núcleo: (a) A*-LR (\texttt{sectores}, $k=4$) en nivel fácil (52 expandidos, 0.466~ms) y (b) nivel medio ($50\times 50$) mostrando tráfico variable, cierres viales y ruta en dos etapas.}
+\label{fig:gui}
+\end{figure*}
+
+\section{Conclusiones y Trabajo Futuro}
+
+Este trabajo formuló e implementó A*-LR para el ruteo óptimo de ambulancias en dos etapas sobre grafos dirigidos con tráfico y cierres. Empíricamente, A*-LR igualó el costo óptimo de UCS en el 100\,\% de las consultas factibles, evitó las brechas de hasta 25.92\,\% de BFS y dominó en nodos expandidos a A* euclidiano y UCS sin ninguna excepción en los tres niveles evaluados. Asimismo, la partición angular por sectores superó a las estrategias aleatoria y lejano para $k = 4$, saturando la reducción de nodos a partir de cuatro \textit{landmarks}.
+
+Desde una perspectiva práctica, conviene elegir \textbf{A*-LR (\texttt{sectores\_4})} cuando la red sea pequeña o mediana ($20\times 20$ a $50\times 50$), la congestión sea moderada y se atiendan flujos continuos de consultas ($Q = 3.6$ a $9.6$ frente a UCS), así como cuando se requiera cerrar aristas interactivamente sin reejecutar el preproceso. Por el contrario, en redes grandes con congestión severa ($100\times 100$, $m \in [1.5, 3]$) e implementadas en Python puro, \textbf{\texttt{solo\_D0} ($k = 0$)} ofrece el mejor tiempo medio de respuesta (49.22~ms) y \textbf{UCS} supera en milisegundos a A*-LR con $k = 4$ (59.57~ms frente a 69.80~ms) cuando no existe preproceso previo o la latencia por consulta prima sobre el número de nodos.
+
+Entre las limitaciones del estudio destacan el uso de cuadrículas sintéticas en lugar de topologías urbanas reales, la ausencia de mediciones ejecutadas para $200\times 200$ (40000 nodos) y el costo interpretado de evaluar el máximo sobre $k$ \textit{landmarks} en Python puro. Como trabajo futuro, se propone evaluar el algoritmo sobre redes reales de OpenStreetMap, implementar la evaluación de $h_{\text{ALT}}$ en C/Cython para invertir la balanza temporal frente a UCS en grafos densos, completar la curva de escalamiento hasta 40000 nodos y extender el modelo a flotas multi-ambulancia con disponibilidad hospitalaria dinámica.
+
+\begin{thebibliography}{9}
+\bibitem{dijkstra1959}
+E.~W. Dijkstra, «A note on two problems in connexion with graphs», \textit{Numerische Mathematik}, vol.~1, pp.~269--271, 1959.
+
+\bibitem{hart1968}
+P.~E. Hart, N.~J. Nilsson y B.~Raphael, «A formal basis for the heuristic determination of minimum cost paths», \textit{IEEE Transactions on Systems Science and Cybernetics}, vol.~SSC-4, n.\textsuperscript{o}~2, pp.~100--107, 1968.
+
+\bibitem{goldberg2005}
+A.~V. Goldberg y C.~Harrelson, «Computing the shortest path: A* search meets graph theory», en \textit{Proc. 16th Annual ACM-SIAM Symposium on Discrete Algorithms (SODA)}, 2005.
+
+\bibitem{nordin2012}
+N.~A.~M. Nordin, Z.~A. Zaharudin, M.~A. Maasar y N.~A. Nordin, «Finding shortest path of the ambulance routing: Interface of A* algorithm using C\# programming», en \textit{Proc. IEEE Symposium on Humanities, Science and Engineering Research (SHUSER)}, 2012.
+
+\bibitem{almustafid2022}
+G.~F. Al~Mustafid, P.~Kristalina y I~G.~P. Astawa, «Towards shortest path finding system using Fuzzy-Dijkstra method for emergency routing problem», en \textit{Proc. International Electronics Symposium (IES)}, 2022.
+
+\bibitem{oubbati2020}
+O.~S. Oubbati, M.~Atiquzzaman, P.~Lorenz, A.~Baz y H.~Alhakami, «SEARCH: An SDN-enabled approach for vehicle path-planning», \textit{IEEE Transactions on Vehicular Technology}, 2020.
+\end{thebibliography}
+
+\end{document}
+
