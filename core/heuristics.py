@@ -15,37 +15,35 @@ Notación
 
 from __future__ import annotations
 
-from core.model import Graph, Query, Preprocess
+import math
 
+from core.model import VMAX, Graph, Query, Preprocess
+
+
+# ---------------------------------------------------------------------------
+# Utilidad interna
+# ---------------------------------------------------------------------------
+
+def _euc(graph: Graph, a: int, b: int) -> float:
+    """Distancia euclidiana en metros entre los nodos a y b."""
+    dx = graph.xs[a] - graph.xs[b]
+    dy = graph.ys[a] - graph.ys[b]
+    return math.hypot(dx, dy)
+
+
+# ---------------------------------------------------------------------------
+# h_euclid  (§ 1.7)
+# ---------------------------------------------------------------------------
 
 def h_euclid(graph: Graph, query: Query, n: int, p: int) -> float:
-    """Heurística euclidiana admisible (§ 1.7).
+    """Heurística euclidiana – requiere hospitales desde el escenario.
 
-    Parámetros
-    ----------
-    graph : Graph
-        Grafo con coordenadas en metros.
-    query : Query
-        Consulta con nodo paciente (u) y hospitales accesibles por Scenario.
-    n : int
-        Nodo actual.
-    p : int
-        Etapa actual (0 = sin paciente, 1 = con paciente).
-
-    Fórmula
-    -------
-    hE(n, 0) = ( euc(n, u) + min_H euc(u, H) ) / VMAX
-    hE(n, 1) = min_H euc(n, H) / VMAX
-
-    Notas
-    -----
-    - Recibe la lista de hospitales del escenario externamente (el llamador
-      debe pasar los datos necesarios; esta firma acepta hospitales vía
-      parámetro adicional en la implementación real si se prefiere).
-    - hospitals : list[int]  se pasará como parámetro extra al implementar;
-      aquí se deja como referencia del contrato.
+    Delegado a h_euclid_full; los hospitales se inyectan externamente.
+    Esta firma se mantiene por coherencia de contrato.
     """
-    raise NotImplementedError
+    raise NotImplementedError(
+        "Usar h_euclid_full(graph, hospitals, query, n, p) directamente."
+    )
 
 
 def h_euclid_full(
@@ -55,13 +53,23 @@ def h_euclid_full(
     n: int,
     p: int,
 ) -> float:
-    """Versión completa de h_euclid con lista de hospitales explícita (§ 1.7).
+    """Heurística euclidiana admisible (§ 1.7).
 
     hE(n, 0) = ( euc(n, u) + min_H euc(u, H) ) / VMAX
     hE(n, 1) = min_H euc(n, H) / VMAX
     """
-    raise NotImplementedError
+    u = query.patient
+    if p == 1:
+        min_h = min(_euc(graph, n, h) for h in hospitals)
+        return min_h / VMAX
+    else:
+        min_h = min(_euc(graph, u, h) for h in hospitals)
+        return (_euc(graph, n, u) + min_h) / VMAX
 
+
+# ---------------------------------------------------------------------------
+# h_alt  (§ 1.7)
+# ---------------------------------------------------------------------------
 
 def h_alt(
     graph: Graph,
@@ -71,27 +79,25 @@ def h_alt(
 ) -> float:
     """Estimación ALT de d0(n → t) usando los landmarks preprocesados (§ 1.7).
 
-    Fórmula
-    -------
     hALT(n, t) = max sobre l en L de max(
-        d_from[l][t] - d_from[l][n],   # triángulo desde l
-        d_to[l][n]   - d_to[l][t],     # triángulo hacia l
+        d_from[l][t] - d_from[l][n],
+        d_to[l][n]   - d_to[l][t],
     )
-    Siempre >= 0: se toma max(0, resultado).
-
-    Parámetros
-    ----------
-    graph : Graph
-        Grafo base (no usado directamente; incluido para coherencia de firma).
-    pre : Preprocess
-        Preproceso con d_from, d_to y landmarks.
-    n : int
-        Nodo origen.
-    t : int
-        Nodo destino estimado.
+    Siempre >= 0.
     """
-    raise NotImplementedError
+    best = 0.0
+    for i in range(len(pre.landmarks)):
+        df = pre.d_from[i]
+        dt = pre.d_to[i]
+        val = max(df[t] - df[n], dt[n] - dt[t])
+        if val > best:
+            best = val
+    return best
 
+
+# ---------------------------------------------------------------------------
+# h_lr  (§ 1.7)
+# ---------------------------------------------------------------------------
 
 def h_lr(
     graph: Graph,
@@ -103,26 +109,13 @@ def h_lr(
 ) -> float:
     """Heurística LR combinada (landmark + relajación euclidiana) (§ 1.7).
 
-    Fórmula
-    -------
     hLR(n, 0) = max( hALT(n, u), euc(n, u)/VMAX ) + D0(u)
     hLR(n, 1) = D0(n)
-
-    Donde D0(n) = pre.D0[n] = min_H d0(n → H) sin tráfico ni cierres.
-
-    Parámetros
-    ----------
-    graph : Graph
-        Grafo base con coordenadas.
-    hospitals : list[int]
-        Nodos hospital del escenario.
-    query : Query
-        Consulta con nodo paciente (u).
-    pre : Preprocess
-        Preproceso con d_from, d_to, D0 y landmarks.
-    n : int
-        Nodo actual.
-    p : int
-        Etapa actual (0 o 1).
     """
-    raise NotImplementedError
+    u = query.patient
+    if p == 1:
+        return pre.D0[n]
+    else:
+        alt = h_alt(graph, pre, n, u)
+        euc_nu = _euc(graph, n, u) / VMAX
+        return max(alt, euc_nu) + pre.D0[u]
