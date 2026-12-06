@@ -1,1 +1,12 @@
 contrato.md
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+experiments/results/*.csv
+experiments/results/*.png
+experiments/results/*.md
+pip_out.txt
+pytest_results.txt
+run_tests.py
+test_out.txt
