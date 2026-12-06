@@ -592,7 +592,7 @@ def draw_panel(surf, st: St, fsm, fmd):
         nonlocal y;  y += 2
         pygame.draw.line(surf, BORDER, (rx+6, y), (rx+rw-6, y));  y += 4
 
-    hdr("=== METRICAS ===");  sep()
+    hdr(" METRICAS ");  sep()
     sol = st.sol_t or st.sol
     if not sol:
         surf.blit(fsm.render("Sin resultados.", True, DIM), (rx+8, y));  return
@@ -606,7 +606,7 @@ def draw_panel(surf, st: St, fsm, fmd):
     else:         row("Estado:", "SIN SOLUCION",        BAD,  bold=True)
     sep()
 
-    hdr("--- Tiempos ---", DIM)
+    hdr(" Tiempos ", DIM)
     row("T. busqueda:", f"{sol.time_ms:.3f} ms", ACCENT, bold=True)
 
     if st.anim_ms > 0:
@@ -615,14 +615,14 @@ def draw_panel(surf, st: St, fsm, fmd):
         cur = (st.acc_ns + time.perf_counter_ns() - int(st.t0_ns)) / 1e6
         row("T. animacion:", f"{cur:.1f} ms...", DIM)
     else:
-        row("T. animacion:", "---", DIM)
+        row("T. animacion:", "", DIM)
 
     if st.pre and st.algo == "astar_lr":
         row("T. preproceso:", f"{st.pre.time_ms:.1f} ms")
         row("Landmarks k=", len(st.pre.landmarks))
     sep()
 
-    hdr("--- Busqueda ---", DIM)
+    hdr(" Busqueda ", DIM)
     if sol.found:
         row("Costo total:", f"{sol.cost:.2f} s", (200, 255, 200), bold=True)
         row("Pasos:",       sol.steps)
@@ -634,7 +634,7 @@ def draw_panel(surf, st: St, fsm, fmd):
 
     if st.sol and st.sol.events:
         sep()
-        hdr("--- Animacion ---", DIM)
+        hdr(" Animacion ", DIM)
         tot = len(st.sol.events)
         pct = int(100 * st.ev_idx / max(1, tot))
         row("Eventos:",   tot)
@@ -646,7 +646,7 @@ def draw_panel(surf, st: St, fsm, fmd):
         row("Estado anim:", estado)
     sep()
 
-    hdr("--- Leyenda ---", DIM)
+    hdr(" Leyenda ", DIM)
     items = [
         (FRONT0, "Frontera (etapa 0)"),  (FRONT1, "Frontera (etapa 1)"),
         (EXPD0,  "Expandido (etapa 0)"), (EXPD1,  "Expandido (etapa 1)"),
